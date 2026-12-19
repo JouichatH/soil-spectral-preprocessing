@@ -1,0 +1,73 @@
+# Soil spectral preprocessing
+
+When I was modelling soil titration curves, I wanted to know which details in a mid-infrared (MIR) scan helped predict how a soil responds to lime. Should I keep the original absorbance, remove a baseline or use the slope of each band?
+
+[Animated guide](GUIDE.md) · [Compare combinations](search.py) · [Measured spectra](samples/README.md) · [Titration model](https://github.com/JouichatH/soil-titration) · [Paper](https://doi.org/10.1016/j.geoderma.2025.117645)
+
+![A moving cursor follows the same wavenumber through the raw scan and eight transformations of a measured soil spectrum](assets/atlas.gif)
+
+*One measured soil, FS21_FS509 from the [ICRAF–ISRIC library](https://docs.soilspectroscopy.org/datasets/ICRAF_ISRIC.html). Each panel has its own vertical scale. Follow the white dot near 3,620 cm⁻¹ to see how a peak becomes a slope or a trough.*
+
+The [guide](GUIDE.md) walks through interpolation, Savitzky–Golay smoothing and derivatives, standard normal variate (SNV), detrending (DT), multiplicative scatter correction (MSC) and continuum removal. It also shows [how the steps fit together](GUIDE.md#combining-steps).
+
+## What worked in the titration study
+
+In our [Geoderma paper](https://doi.org/10.1016/j.geoderma.2025.117645), the leading preprocessing choice changed with the inputs. For 418 soils from eastern North America, Table 2 reports the following ten-fold results for predicting the change in pH with Cubist.
+
+| Model inputs | Top-ranked recipe | Mean RMSE (pH units) | Mean R² |
+| --- | --- | ---: | ---: |
+| Spectrum and cumulative dose | SNV | 0.18 | 0.93 |
+| Spectrum, cumulative dose and initial pH | First derivative → SNV | 0.18 | 0.94 |
+
+<details>
+<summary>See Figure 3 from the paper</summary>
+
+![Original absorbance and eight processed views of the measured soil collection](assets/figure-3.png)
+
+*Figure 3. The lines and bands summarize the 5th, 25th, 50th, 75th and 95th percentiles across soils. Hamza Jouichat and Lotfi Khiari, [Geoderma 465, 117645](https://doi.org/10.1016/j.geoderma.2025.117645), [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Original artwork rendered as PNG.*
+
+</details>
+
+## Choosing a recipe
+
+The runnable example uses **100 measured MIR spectra and simulated titrations**. The [generator](example.py) uses the difference in absorbance at 3,620 and 3,700 cm⁻¹ to vary the simulated pH response. That relationship is invented for teaching. The study’s laboratory records stay private.
+
+1. **Set aside 20 soils.** Keep every reading from a soil together. Otherwise, the same spectrum could appear in training and validation at different doses.
+2. **Compare 40 combinations.** Try the nine views above and MSC with partial least squares regression (PLS) using 2, 5 or 10 components, or with Cubist using five committees. Every combination sees the same five [grouped folds](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupKFold.html) on the other 80 soils.
+3. **Score predictions on unseen curves.** Predict the change from initial pH at each dose. Average squared errors within each soil, average those values over soils and take the square root. A long curve then has the same weight in the score as a short one.
+4. **Refit the lowest-error combination** on all 80 development soils. Evaluate it once on the 20 reserved soils.
+
+![Running RMSE across all 40 recipe and model combinations as each validation fold is added](assets/search.gif)
+
+*Teal marks the lowest error for each model so far. Gold marks the final choice. The 20 test soils never enter this table.*
+
+In the example, **SG0 → SNV → DT with Cubist** scored 0.0747 pH units in cross-validation, compared with 0.0819 for raw absorbance with Cubist. The raw scan did better in folds 2 and 3. The selected combination scored 0.0807 on the held-out soils. These numbers describe the simulated task. The different ranking in the paper is a good reason to repeat the comparison for each new target.
+
+## Run locally
+
+Tested with Python 3.12. The [sample files](samples/README.md) are included.
+
+```sh
+python -m pip install -r requirements.txt
+python -m unittest
+python search.py
+```
+
+Open `out/development.csv` for the full ranking and individual fold scores. The selected model’s predictions are in `out/held_out.csv`. To rebuild the animations, install `requirements-figures.txt` and run `python illustrate.py` after the search.
+
+## Use your own measurements
+
+Put one averaged absorbance spectrum per row in `data/scans.csv`. Use `soil_id` as the first column, followed by increasing, equally spaced wavenumbers in cm⁻¹. In `data/readings.csv`, supply one row per addition with `soil_id`, `initial_ph`, cumulative `volume_ml` and observed `ph`.
+
+```python
+import pandas as pd
+from search import run, soil_rmse
+
+scans = pd.read_csv("data/scans.csv", index_col="soil_id")
+readings = pd.read_csv("data/readings.csv")
+scores, test = run(scans, readings)
+print(scores.head())
+print(soil_rmse(test, test.predicted_gain))
+```
+
+The code filters at the full input resolution, then keeps every tenth channel to make the demo faster. Initial pH and volume bypass spectral processing. Check the spacing and window width for your instrument. If you want to try other recipes, define them in [preprocessing.py](preprocessing.py) before looking at test errors. Use `split_soils` and `compare` on the development set while exploring. Group by profile or site instead if that is the unit you need to generalize to.

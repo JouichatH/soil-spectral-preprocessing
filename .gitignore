@@ -1,0 +1,12 @@
+__pycache__/
+.venv/
+.pytest_cache/
+out/
+data/
+.env
+*.csv
+!samples/mir.csv
+!samples/visnir.csv
+*.xlsx
+*.pkl
+*.joblib
