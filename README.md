@@ -2,7 +2,15 @@
 
 When I was modelling soil titration curves, I wanted to know which details in a mid-infrared (MIR) scan helped predict how a soil responds to lime. Should I keep the original absorbance, remove a baseline or use the slope of each band?
 
-[Animated guide](GUIDE.md) · [Compare combinations](search.py) · [Measured spectra](samples/README.md) · [Titration model](https://github.com/JouichatH/soil-titration) · [Paper](https://doi.org/10.1016/j.geoderma.2025.117645)
+[Reconstructing soil acidity neutralization curves using Machine learning and chemical or spectral soil signatures](https://doi.org/10.1016/j.geoderma.2025.117645) · Geoderma
+
+[Animated guide](GUIDE.md) · [Compare combinations](search.py) · [Measured spectra](samples/README.md) · [Titration model](https://github.com/JouichatH/soil-titration)
+
+## How I compared preprocessing methods
+
+I trained models to predict the change in pH at each lime dose. The example fits each combination on the same training soils and scores it on whole curves from other soils.
+
+**Data and models.** The original titration training data and trained models are confidential. The animations use public, measured soil spectra. The example fits new models using those spectra and simulated pH responses.
 
 ![A moving cursor follows the same wavenumber through the raw scan and eight transformations of a measured soil spectrum](assets/atlas.gif)
 
@@ -30,7 +38,7 @@ In our [Geoderma paper](https://doi.org/10.1016/j.geoderma.2025.117645), the lea
 
 ## Choosing a recipe
 
-The runnable example uses **100 measured MIR spectra and simulated titrations**. The [generator](example.py) uses the difference in absorbance at 3,620 and 3,700 cm⁻¹ to vary the simulated pH response. That relationship is invented for teaching. The study’s laboratory records stay private.
+The runnable example uses **100 measured MIR spectra and simulated titrations**. The [generator](example.py) uses the difference in absorbance at 3,620 and 3,700 cm⁻¹ to vary the simulated pH response. That relationship is invented for teaching.
 
 1. **Set aside 20 soils.** Keep every reading from a soil together. Otherwise, the same spectrum could appear in training and validation at different doses.
 2. **Compare 40 combinations.** Try the nine views above and MSC with partial least squares regression (PLS) using 2, 5 or 10 components, or with Cubist using five committees. Every combination sees the same five [grouped folds](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupKFold.html) on the other 80 soils.
