@@ -1,323 +1,347 @@
-"""Render the teaching figures with Pillow and Matplotlib's bundled fonts."""
+"""Animate measured spectra in the style of the Geoderma figures."""
 
-from functools import lru_cache
 from pathlib import Path
 
-import matplotlib
+import matplotlib as mpl
 import numpy as np
 import pandas as pd
-from PIL import Image, ImageDraw, ImageFont
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
+from matplotlib.ticker import MaxNLocator
+from PIL import Image
 
 from example import spectra
-from preprocessing import PAPER, RECIPES, align, continuum, snv, transform, trend
+from preprocessing import PAPER, RECIPES, align, continuum, transform, trend
 
-INK, PANEL, RULE = "#0b1928", "#122638", "#335066"
-WHITE, MUTED = "#f3f6fa", "#a8bfce"
-AQUA, GOLD, IRIS, CORAL = "#50e0c3", "#ffd181", "#b2aeff", "#ff907b"
-FONTS = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
-ASSETS = Path("assets")
-ASSETS.mkdir(exist_ok=True)
+# Figure 3 skips pink in Matplotlib's tab10 cycle.
+COLORS = dict(zip(PAPER, ("C0", "C1", "C2", "C3", "C4", "C5", "C7", "C8", "C9")))
+SERIF = "serif"
+STYLE = {
+    "font.family": "DejaVu Sans",
+    "font.serif": ["Times New Roman", "Liberation Serif", "DejaVu Serif"],
+    "font.size": 12,
+    "axes.titlesize": 14,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.grid": True,
+    "axes.axisbelow": True,
+    "grid.color": "#b0b0b0",
+    "grid.linestyle": "--",
+    "grid.linewidth": 0.5,
+    "lines.linewidth": 2,
+    "path.simplify": False,
+    "pdf.fonttype": 42,
+}
+WAVENUMBER = r"Wavenumber $cm^{-1}$"
 
 
-@lru_cache(None)
-def font(size, bold):
-    return ImageFont.truetype(
-        str(FONTS / ("DejaVuSans" + ("-Bold" if bold else "") + ".ttf")), size * 2
+def figure(width, height, rows, cols=1):
+    fig = Figure(figsize=(width, height), dpi=108)
+    FigureCanvasAgg(fig)
+    return fig, fig.subplots(rows, cols, sharex=True)
+
+
+def label(ax, title, ylabel):
+    ax.set_title(title, pad=6)
+    ax.set_ylabel(ylabel, family=SERIF, fontsize=15)
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=5, min_n_ticks=4))
+
+
+def positions(x, n=81):
+    """Sweep left to right even when the MIR axis is descending."""
+    return np.rint(np.linspace(len(x) - 1, 0, n)).astype(int)
+
+
+def follow(fig, x, traces, indices, extra=None):
+    """Draw a common cursor. Each trace is an axis and its measured or derived line."""
+    guides = [
+        ax.axvline(x[0], color="0.28", lw=0.9, ls=":", zorder=5)
+        for ax in dict.fromkeys(ax for ax, _ in traces)
+    ]
+    markers = [
+        ax.plot([], [], "o", ms=6, mfc="white", mec=line.get_color(), mew=1.7, zorder=8)[0]
+        for ax, line in traces
+    ]
+    for i in indices:
+        for guide in guides:
+            guide.set_xdata([x[i], x[i]])
+        for marker, (_, line) in zip(markers, traces):
+            marker.set_data([x[i]], [line.get_ydata()[i]])
+        overlay = extra(i) if extra else []
+        yield fig, [*overlay, *guides, *markers]
+
+
+def atlas(scans, *, single=False):
+    """Compute percentiles after processing each scan, separately at every wavenumber."""
+    x = scans.columns.to_numpy()
+    fig, axes = figure(16, 9.6, 3, 3)
+    fig.subplots_adjust(left=0.078, right=0.983, bottom=0.085, top=0.955, wspace=0.36, hspace=0.39)
+    traces = []
+    for ax, name in zip(axes.flat, PAPER):
+        color = COLORS[name]
+        values = transform(scans, x, name)
+        if single:
+            y = values[0]
+        else:
+            lo, q1, y, q3, hi = np.percentile(values, [5, 25, 50, 75, 95], axis=0)
+            ax.fill_between(x, lo, hi, color=color, alpha=0.2)
+            ax.fill_between(x, q1, q3, color=color, alpha=0.3)
+        (line,) = ax.plot(x, y, color=color)
+        traces.append((ax, line))
+        if name == "Raw":
+            label(ax, "Raw spectrum" if single else "Raw spectra", "Absorbance")
+        else:
+            label(ax, name, "Transformed Absorbance")
+    for ax in axes[-1]:
+        ax.set_xlabel(WAVENUMBER)
+        ax.set_xticks(np.arange(500, 4001, 500))
+        ax.tick_params(axis="x", labelsize=11)
+    axes[0, 0].set_xlim(4100, 475)
+    yield from follow(fig, x, traces, positions(x))
+
+
+def pair(x, top, bottom, *, wavelength=False, legend=False):
+    fig, (a, b) = figure(10, 6.1, 2)
+    fig.subplots_adjust(
+        left=0.134, right=0.969, top=0.855 if legend else 0.93, bottom=0.116, hspace=0.33
     )
+    label(a, *top)
+    label(b, *bottom)
+    b.set_xlabel("Wavelength (nm)" if wavelength else WAVENUMBER)
+    if wavelength:
+        b.set_xlim(350, 2550)
+        b.set_xticks(np.arange(400, 2501, 300))
+    elif x.size > 500:
+        b.set_xticks(np.arange(500, 4001, 500))
+        b.set_xlim(4100, 475)
+    else:
+        b.set_xlim(x[-1] + 2, x[0] - 2)
+    return fig, a, b
 
 
-def text(d, x, y, label, size=18, color=WHITE, bold=False, anchor="lm"):
-    d.text((2 * x, 2 * y), str(label), color, font(size, bold), anchor=anchor)
-
-
-def line(d, points, color, width=1):
-    d.line(
-        [(round(2 * x), round(2 * y)) for x, y in points],
-        fill=color,
-        width=2 * width,
-        joint="curve",
+def alignment(scans):
+    section = scans.loc[:, 3660:3720]
+    original, raw = section.columns.to_numpy(), section.iloc[0].to_numpy()
+    x = np.arange(3660, 3721, 1.5)
+    y = align(original, [raw], x)[0]
+    fig, a, b = pair(
+        x,
+        (r"Original grid (2 $cm^{-1}$)", "Absorbance"),
+        (r"Linear interpolation (1.5 $cm^{-1}$)", "Absorbance"),
     )
+    a.plot(original, raw, "o-", ms=4, lw=1.3)
+    (line,) = b.plot(x, y, "o-", ms=4, lw=1.3, color="C1")
+    (segment,) = a.plot([], [], "o-", ms=7, color="C1")
+    (point,) = a.plot([], [], "o", mfc="white", mec="C1", mew=1.7, ms=6, zorder=8)
+    guide = a.axvline(x[0], color="0.28", lw=0.9, ls=":")
+
+    def bracket(i):
+        j = max(1, np.searchsorted(original, x[i]))
+        segment.set_data(original[j - 1 : j + 1], raw[j - 1 : j + 1])
+        point.set_data([x[i]], [y[i]])
+        guide.set_xdata([x[i], x[i]])
+        return [segment, guide, point]
+
+    yield from follow(fig, x, [(b, line)], positions(x, len(x)), bracket)
 
 
-def dot(d, x, y, color, radius=5):
-    d.ellipse(((x - radius) * 2, (y - radius) * 2, (x + radius) * 2, (y + radius) * 2), fill=color)
+def savitzky_golay(scans, order):
+    grid = scans.columns.to_numpy()
+    name = f"SG{order}"
+    zoom = (grid >= 3540) & (grid <= 3760)
+    x = grid[zoom]
+    raw = scans.iloc[0].to_numpy()[zoom]
+    y = transform(scans.iloc[:1], grid, name)[0, zoom]
+    ylabel = ["Absorbance", r"$dA/d\tilde{\nu}$ (cm)", r"$d^2A/d\tilde{\nu}^2$ (cm²)"][order]
+    fig, a, b = pair(x, ("Raw spectrum", "Absorbance"), (name, ylabel))
+    b.set_xticks(np.arange(3540, 3761, 20))
+    a.plot(x, raw, color="C0")
+    (line,) = b.plot(x, y, color=COLORS[name])
+    window = Rectangle(
+        (x[0], 0), 20, 1, transform=a.get_xaxis_transform(), color=COLORS[name], alpha=0.13, lw=0
+    )
+    a.add_patch(window)
+    (samples,) = a.plot([], [], "o", ms=4, color="C0", zorder=5)
+    (fit,) = a.plot([], [], color="black", lw=1.6, zorder=6)
+    (center,) = a.plot([], [], "o", mfc="white", mec="black", ms=6, zorder=7)
+
+    def move(i):
+        w, v = x[i - 5 : i + 6], raw[i - 5 : i + 6]
+        poly = np.polynomial.Polynomial.fit(w, v, 2)
+        u = np.linspace(w[0], w[-1], 60)
+        window.set_x(w[0])
+        samples.set_data(w, v)
+        fit.set_data(u, poly(u))
+        center.set_data([x[i]], [poly(x[i])])
+        return [window, samples, fit, center]
+
+    yield from follow(fig, x, [(b, line)], positions(x[5:-5], 101) + 5, move)
 
 
-def page(title, tag, height=600):
-    image = Image.new("RGB", (2160, height * 2), INK)
-    d = ImageDraw.Draw(image)
-    text(d, 36, 39, title, 29, WHITE, True)
-    text(d, 1044, 40, tag, 20, GOLD, True, "rm")
-    line(d, [(36, 78), (1044, 78)], RULE)
-    return image, d
+def correction(scans, name):
+    x, raw = scans.columns.to_numpy(), scans.iloc[:3]
+    fig, a, b = pair(
+        x, ("Raw spectra", "Absorbance"), (name, "Transformed Absorbance"), legend=True
+    )
+    reference = scans.iloc[3:19].mean().to_numpy()
+    corrected = transform(raw, x, name, reference=reference)
+    traces = []
+    for j, (sample, row) in enumerate(raw.iterrows()):
+        (first,) = a.plot(x, row, lw=1.6, label=sample, color=f"C{j}")
+        (second,) = b.plot(x, corrected[j], lw=1.6, color=f"C{j}")
+        traces.extend([(a, first), (b, second)])
+    if name == "MSC":
+        a.plot(x, reference, "k--", lw=1.4, label="Reference")
+    fig.legend(loc="upper center", frameon=False, ncol=4, prop={"family": SERIF, "size": 13})
+    yield from follow(fig, x, traces, positions(x))
 
 
-def save(name, render, frames=65):
-    images = []
-    for t in np.linspace(0, 1, frames):
-        image = render(t)
-        images.append(image.resize((1080, image.height // 2), Image.Resampling.LANCZOS))
-    # Share one palette so static labels stay still between frames.
-    strip = Image.new("RGB", (1080, images[0].height * 3))
-    for i, frame in enumerate([images[0], images[frames // 2], images[-1]]):
-        strip.paste(frame, (0, i * frame.height))
-    palette = strip.quantize(192)
-    frames8 = [im.quantize(palette=palette, dither=Image.Dither.NONE) for im in images]
-    frames8[0].save(
-        ASSETS / f"{name}.gif",
+def processing_step(scans, before, after):
+    x = scans.columns.to_numpy()
+    row = scans.iloc[:1]
+    baseline = None
+    if after == "CR":
+        original = row.to_numpy()[0]
+        baseline = continuum(x, original)
+        result = original / baseline
+        fig, a, b = pair(
+            x,
+            ("VisNIR spectrum", "Reflectance"),
+            ("Continuum removal", "Relative reflectance"),
+            wavelength=True,
+        )
+        b.set_yticks(np.arange(0.75, 1.01, 0.05))
+    else:
+        original, result = (transform(row, x, key)[0] for key in (before, after))
+        top = {"Raw": ("Raw spectrum", "Absorbance"), "SG0": ("SG0", "Absorbance")}.get(
+            before, (before, "Transformed Absorbance")
+        )
+        ylabel = "Absorbance" if after == "SG0" else "Transformed Absorbance"
+        fig, a, b = pair(x, top, (after, ylabel))
+        if after.endswith("-DT"):
+            baseline = trend(x, original[None, :])[0]
+        elif after.endswith("-SNV"):
+            baseline = np.full_like(original, original.mean())
+    (first,) = a.plot(x, original, color=COLORS[before])
+    (second,) = b.plot(x, result, color=COLORS.get(after, "C1"))
+    if baseline is not None:
+        a.plot(x, baseline, "k--", lw=1.45)
+    (drop,) = a.plot([], [], color="0.18", lw=1.7)
+
+    def difference(i):
+        if baseline is not None:
+            drop.set_data([x[i], x[i]], [original[i], baseline[i]])
+        return [drop]
+
+    steps = positions(x, 81 if after in ("CR", "SNV-DT") else 45)
+    if after == "CR":
+        steps = steps[::-1]
+    yield from follow(fig, x, [(a, first), (b, second)], steps, difference)
+
+
+def sequence(scans):
+    steps = ["Raw", "SG0", "SG0-SNV", "SG0-SNV-DT"]
+    for start, end in zip(steps, steps[1:]):
+        yield from processing_step(scans, start, end)
+
+
+def ranking(scores):
+    """Pool the equally sized validation folds in the bundled example."""
+    errors = scores.filter(regex=r"^fold_").to_numpy()
+    pooled = np.sqrt(np.cumsum(errors**2, axis=1) / np.arange(1, 6))
+    np.testing.assert_allclose(pooled[:, -1], scores.cv_rmse)
+    models = ["PLS-2", "PLS-5", "PLS-10", "Cubist"]
+    for fold in range(1, 6):
+        fig = Figure(figsize=(13, 8.6), dpi=108)
+        FigureCanvasAgg(fig)
+        axes = fig.subplots(2, 2)
+        fig.subplots_adjust(
+            left=0.119, right=0.98, top=0.904, bottom=0.08, hspace=0.36, wspace=0.37
+        )
+        fig.suptitle(
+            f"Validation folds 1–{fold}" if fold > 1 else "Validation fold 1",
+            family=SERIF,
+            fontsize=15,
+            y=0.989,
+        )
+        for j, (ax, name) in enumerate(zip(axes.flat, models)):
+            rows = scores.model == name
+            values = pd.Series(pooled[rows, fold - 1], index=scores.recipe[rows]).loc[list(RECIPES)]
+            xmax = pooled[rows].max() * 1.21
+            ax.set_xlim(0, xmax)
+            ax.set_ylim(len(values) - 0.4, -0.6)
+            ax.grid(False)
+            ax.grid(axis="y", color="0.82", ls=":", lw=0.6)
+            ax.set_yticks(range(len(values)), values.index, family=SERIF, fontsize=13)
+            ax.tick_params(axis="y", length=0, pad=7)
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
+            ax.set_title(f"{'abcd'[j]}.   {name}", family=SERIF, fontsize=15)
+            ax.set_xlabel("RMSE (pH units)", family=SERIF, fontsize=14)
+            for k, value in enumerate(values):
+                color = "#ff0051" if k == values.argmin() else "C0"
+                ax.barh(k, value, height=0.58, color=color)
+                ax.text(
+                    value + 0.012 * xmax, k, f"{value:.4f}", va="center", family=SERIF, fontsize=12
+                )
+        yield fig, []
+
+
+def save(name, frames, directory=Path("assets")):
+    # Share a palette across all frames to avoid flickering edges on the lines and type.
+    palette = Image.new("P", (1, 1))
+    hues = ["black", *mpl.colormaps["tab10"].colors, "#ff0051"]
+    colors = [np.linspace(mpl.colors.to_rgb(c), (1, 1, 1), 20) for c in hues]
+    colors = np.vstack(colors)
+    colors[colors.min(axis=1) > 0.94] = 1  # Keep the paper background pure white.
+    palette.putpalette(np.round(255 * colors).astype("uint8").tobytes())
+    images, durations = [], []
+    previous = None
+    for fig, moving in frames:
+        if previous is not fig:
+            if previous is not None:
+                durations[-1] = 1500
+            # Cache the plots and redraw only the window, markers and cursor.
+            for artist in moving:
+                artist.set_animated(True)
+            fig.canvas.draw()
+            background = fig.canvas.copy_from_bbox(fig.bbox)
+        fig.canvas.restore_region(background)
+        for artist in moving:
+            fig.draw_artist(artist)
+        rgb = Image.fromarray(np.asarray(fig.canvas.buffer_rgba())).convert("RGB")
+        images.append(rgb.quantize(palette=palette, dither=Image.Dither.NONE))
+        durations.append(90 if previous is fig else 450)
+        previous = fig
+    durations[-1] = 3200 if name == "search" else 1350
+    images[0].save(
+        directory / f"{name}.gif",
         save_all=True,
-        append_images=frames8[1:],
+        append_images=images[1:],
         loop=0,
-        duration=[500] + [90] * (frames - 2) + [1750],
-        optimize=False,
+        duration=durations,
+        optimize=True,
     )
     print(name, flush=True)
 
 
-def scale(values, top, bottom):
-    lo, hi = np.min(values), np.max(values)
-    pad = max((hi - lo) * 0.08, 1e-10)
-    return lambda v: bottom - (np.asarray(v) - lo + pad) / (hi - lo + 2 * pad) * (bottom - top)
-
-
-def atlas(t):
-    grid = scans.columns.to_numpy()
-    row = scans.iloc[[0]].to_numpy()
-    i = round((1 - t) * (len(grid) - 1))
-    im, d = page("One MIR scan, nine views", f"{grid[i]:,} cm⁻¹", 744)
-    for j, name in enumerate(PAPER):
-        left, top = 34 + j % 3 * 342, 100 + j // 3 * 197
-        d.rounded_rectangle((2 * left, 2 * top, 2 * (left + 328), 2 * (top + 182)), 18, PANEL)
-        text(d, left + 16, top + 25, name.replace("-", " → "), 19, WHITE, True)
-        y = transform(row, grid, name)[0]
-        xx = np.linspace(left + 312, left + 16, len(y))
-        yy = scale(y, top + 45, top + 168)(y)
-        line(d, [(xx[i], top + 46), (xx[i], top + 168)], "#66879d")
-        line(d, zip(xx, yy), [GOLD, AQUA, IRIS, CORAL, AQUA, AQUA, IRIS, IRIS, CORAL][j], 2)
-        dot(d, xx[i], yy[i], WHITE)
-    text(d, 36, 712, "ICRAF–ISRIC   ·   FS21_FS509   ·   3,950 → 650 cm⁻¹", 18, MUTED)
-    text(d, 1044, 712, "Independent vertical scales", 17, MUTED, anchor="rm")
-    return im
-
-
-def ticks(d, grid, increasing):
-    for i in np.linspace(0, len(grid) - 1, 6).round().astype(int):
-        x = 100 + 874 * i / (len(grid) - 1)
-        value = grid[i if increasing else -1 - i]
-        text(d, x, 542, f"{value:.0f}", 16, MUTED, anchor="mm")
-    title = "Wavelength (nm)" if increasing else "Wavenumber (cm⁻¹)"
-    text(d, 537, 578, title, 17, MUTED, anchor="mm")
-
-
-def panel(d, grid, values, top, title, i, color, *, reveal=False, extra=None, increasing=False):
-    series = np.atleast_2d(values)
-    y = scale(series if extra is None else np.vstack((series, extra)), top + 38, top + 189)
-    x = np.linspace(100, 974, len(grid))
-    if not increasing:
-        x = x[::-1]
-    text(d, 38, top + 8, title, 19, color, True)
-    for v in [series.min(), series.max()]:
-        line(d, [(100, y(v)), (974, y(v))], RULE)
-        text(d, 92, y(v), f"{v:.2g}", 15, MUTED, anchor="rm")
-    if series.min() < 0 < series.max():
-        line(d, [(100, y(0)), (974, y(0))], "#57778d")
-    line(d, [(x[i], top + 31), (x[i], top + 195)], "#819aaf")
-    for j, z in enumerate(series):
-        hue = [AQUA, IRIS, CORAL, GOLD][j] if len(series) > 1 else color
-        part = slice(None, i + 1) if increasing else slice(i, None)
-        if reveal:
-            line(d, zip(x, y(z)), "#375167", 2)
-        else:
-            part = slice(None)
-        line(d, zip(x[part], y(z[part])), hue, 3 if len(series) == 1 else 2)
-        dot(d, x[i], y(z[i]), hue, 5)
-    return x, y
-
-
-def filter_frame(t, order):
-    grid = scans.columns.to_numpy()
-    raw = scans.iloc[0].to_numpy()
-    result = transform([raw], grid, f"SG{order}")[0]
-    zoom = (grid >= 3540) & (grid <= 3760)
-    grid, raw, result = grid[zoom], raw[zoom], result[zoom]
-    i = round((1 - t) * (len(grid) - 11)) + 5
-    operation = ["Smoothing", "First derivative", "Second derivative"][order]
-    im, d = page(f"SG{order}   /   {operation}", f"{grid[i]:,} cm⁻¹")
-    x, y = panel(d, grid, raw, 108, "Absorbance", i, MUTED)
-    span = slice(i - 5, i + 6)
-    w = grid[span]
-    fit = np.polynomial.Polynomial.fit(w, raw[span], 2)
-    text(d, 1043, 116, "11 samples   ·   quadratic fit", 17, GOLD, anchor="rm")
-    d.rectangle((2 * x[i + 5], 276, 2 * x[i - 5], 610), fill="#2b3e47")
-    for u, v in zip(x[span], y(raw[span])):
-        dot(d, u, v, WHITE, 3)
-    xx = np.linspace(x[i + 5], x[i - 5], 40)
-    line(d, zip(xx, y(fit(np.linspace(w[-1], w[0], 40)))), GOLD, 3)
-    dot(d, x[i], y(fit(grid[i])), GOLD)
-    title = ["Smoothed absorbance", "Slope per cm⁻¹", "Curvature per (cm⁻¹)²"][order]
-    panel(d, grid, result, 330, title, i, AQUA, reveal=True)
-    text(d, 1043, 338, f"{result[i]:+.3g}", 18, AQUA, True, "rm")
-    ticks(d, grid, False)
-    return im
-
-
-def correction(t, recipe):
-    grid = scans.columns.to_numpy()
-    ref = scans.iloc[3:19].mean().to_numpy()
-    y = scans.iloc[:3].to_numpy()
-    overlay = None
-    if recipe == "SNV":
-        title, above, below = (
-            "SNV   /   Standard normal variate",
-            "Absorbance",
-            "Centered and scaled within each scan",
-        )
-        corrected = snv(y)
-    elif recipe == "MSC":
-        title, above, below = (
-            "MSC   /   Scatter correction",
-            "Absorbance",
-            "Aligned to the training mean",
-        )
-        corrected = transform(y, grid, "MSC", reference=ref)
-        overlay = ref
-    elif recipe == "DT":
-        title, above, below = (
-            "DT   /   Quadratic detrending",
-            "After SNV",
-            "Residual after subtracting the fitted baseline",
-        )
-        y = snv(scans.iloc[[0]].to_numpy())
-        overlay = trend(grid, y)[0]
-        corrected = y - overlay
-    elif recipe == "CR":
-        title, above, below = (
-            "Continuum removal",
-            "Reflectance",
-            "Reflectance divided by its upper envelope",
-        )
-        grid = visnir.columns.to_numpy()
-        y = visnir.iloc[0].to_numpy()
-        overlay = continuum(grid, y)
-        corrected = y / overlay
-    increasing = recipe == "CR"
-    i = round((t if increasing else 1 - t) * (len(grid) - 1))
-    im, d = page(title, f"{grid[i]:,} " + ("nm" if increasing else "cm⁻¹"))
-    x, sy = panel(d, grid, y, 108, above, i, MUTED, extra=overlay, increasing=increasing)
-    if overlay is not None:
-        label = {"MSC": "Training mean", "DT": "Quadratic fit", "CR": "Upper envelope"}[recipe]
-        text(d, 1042, 116, label, 17, GOLD, True, "rm")
-        line(d, zip(x, sy(overlay)), GOLD, 2)
-        dot(d, x[i], sy(overlay[i]), GOLD)
-        if recipe != "MSC":
-            line(d, [(x[i], sy(np.ravel(y)[i])), (x[i], sy(overlay[i]))], WHITE, 3)
-    panel(d, grid, corrected, 330, below, i, AQUA, reveal=True, increasing=increasing)
-    ticks(d, grid, increasing)
-    return im
-
-
-def grid_frame(t):
-    section = scans.loc[:, 3660:3720]
-    original = section.columns.to_numpy()
-    grid = np.arange(3660, 3721, 1.5)
-    raw = section.iloc[0].to_numpy()
-    aligned = align(original, [raw], grid)[0]
-    i = round((1 - t) * (len(grid) - 1))
-    im, d = page("Linear interpolation", f"{grid[i]:,.1f} cm⁻¹")
-    text(d, 38, 116, "Measured absorbance on the library grid", 19, WHITE, True)
-    text(d, 1042, 116, "Spacing 2 cm⁻¹", 17, GOLD, anchor="rm")
-    px = np.linspace(974, 100, len(original))
-    sy = scale(raw, 145, 298)
-    line(d, zip(px, sy(raw)), MUTED, 2)
-    for u, v in zip(px, sy(raw)):
-        dot(d, u, v, GOLD, 4)
-    x, y = panel(d, grid, aligned, 330, "Resampled absorbance", i, AQUA, reveal=True)
-    line(d, [(x[i], 145), (x[i], 305)], WHITE)
-    dot(d, x[i], sy(aligned[i]), WHITE, 6)
-    for u, v in zip(x[i:], y(aligned[i:])):
-        dot(d, u, v, AQUA, 4)
-    text(d, 1042, 338, "Spacing 1.5 cm⁻¹", 17, AQUA, anchor="rm")
-    ticks(d, grid, False)
-    return im
-
-
-def sequence(t):
-    """Pass the output of each operation to the next one."""
-    grid = scans.columns.to_numpy()
-    row = scans.iloc[[0]].to_numpy()
-    stage = min(int(t * 3), 2)
-    progress = min((t * 3 - stage) * 1.25, 1)
-    i = round((1 - progress) * (len(grid) - 1))
-    steps = ["Raw", "SG0", "SG0-SNV", "SG0-SNV-DT"]
-    labels = ["Raw absorbance", "Smoothed absorbance", "Standardized scan", "Detrended scan"]
-    before = transform(row, grid, steps[stage])[0]
-    after = transform(row, grid, steps[stage + 1])[0]
-    im, d = page("SG0  →  SNV  →  DT", f"Step {stage + 1} of 3")
-    x, sy = panel(d, grid, before, 108, labels[stage], i, MUTED)
-    if stage == 1:
-        line(d, [(100, sy(before.mean())), (974, sy(before.mean()))], GOLD, 2)
-    if stage == 2:
-        line(d, zip(x, sy(before - after)), GOLD, 2)
-    action = ["Fit a local quadratic", "Center and scale", "Subtract the quadratic baseline"]
-    text(d, 1042, 116, action[stage], 18, GOLD, True, "rm")
-    panel(d, grid, after, 330, labels[stage + 1], i, AQUA, reveal=True)
-    ticks(d, grid, False)
-    return im
-
-
-def ranking(t):
-    """Aggregate equally sized validation folds of the bundled simulation only."""
-    im, d = page("Which combination predicts best?", "Simulated titrations", 720)
-    fold = min(int(t * 6) + 1, 5)
-    done = t >= 5 / 6
-    values = scores[[f"fold_{i}" for i in range(1, fold + 1)]].to_numpy()
-    rmse = np.sqrt(np.mean(values**2, axis=1))
-    table = scores.assign(error=rmse).pivot(index="recipe", columns="model", values="error")
-    text(d, 38, 116, "80 development soils", 19, WHITE, True)
-    for j in range(5):
-        x = 300 + j * 99
-        fill = AQUA if j < fold else RULE
-        d.rounded_rectangle((2 * x, 202, 2 * (x + 88), 264), 8, fill)
-        text(d, x + 44, 116, f"Fold {j+1}", 15, INK if j < fold else MUTED, True, "mm")
-    text(d, 1042, 116, "20 test soils set aside", 18, MUTED, anchor="rm")
-    text(d, 38, 179, "Processing", 18, MUTED, True)
-    for j, model in enumerate(["PLS-2", "PLS-5", "PLS-10", "Cubist"]):
-        center = 350 + j * 196
-        text(d, center, 179, model, 18, WHITE, True, "mm")
-        for k, name in enumerate(RECIPES):
-            v = table.loc[name, model]
-            y = 222 + k * 41
-            if not j:
-                text(d, 38, y, name.replace("-", " → "), 18, WHITE)
-            best = v == rmse.min()
-            color = GOLD if best and done else AQUA if v == table[model].min() else PANEL
-            d.rounded_rectangle(
-                (2 * (center - 94), 2 * (y - 18), 2 * (center + 94), 2 * (y + 18)), 9, color
-            )
-            text(d, center, y, f"{v:.4f}", 18, INK if color != PANEL else WHITE, True, "mm")
-    line(d, [(36, 636), (1044, 636)], RULE)
-    text(d, 38, 674, "RMSE in pH units    /    lower is better", 18, MUTED)
-    text(
-        d,
-        1040,
-        674,
-        "Selected across all 40 candidates" if done else "Lowest in each column so far",
-        18,
-        GOLD if done else AQUA,
-        True,
-        "rm",
-    )
-    return im
+def figures():
+    scans = spectra()
+    yield "atlas", atlas(scans)
+    yield "sample", atlas(scans, single=True)
+    yield "alignment", alignment(scans)
+    for order in range(3):
+        yield f"sg{order}", savitzky_golay(scans, order)
+    yield "snv", correction(scans, "SNV")
+    yield "dt", processing_step(scans, "SNV", "SNV-DT")
+    yield "sequence", sequence(scans)
+    yield "msc", correction(scans, "MSC")
+    yield "cr", processing_step(spectra("visnir"), "Raw", "CR")
+    yield "search", ranking(pd.read_csv("out/development.csv"))
 
 
 if __name__ == "__main__":
-    scans, visnir = spectra(), spectra("visnir")
-    scores = pd.read_csv("out/development.csv")
-    save("atlas", atlas)
-    save("alignment", grid_frame, 41)
-    save("sequence", sequence, 121)
-    for order in range(3):
-        save(f"sg{order}", lambda t: filter_frame(t, order))
-    for recipe in ("SNV", "DT", "MSC", "CR"):
-        save(recipe.lower(), lambda t: correction(t, recipe))
-    save("search", ranking, 95)
+    Path("assets").mkdir(exist_ok=True)
+    with mpl.rc_context(STYLE):
+        for name, frames in figures():
+            save(name, frames)

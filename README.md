@@ -12,9 +12,9 @@ I trained models to predict the change in pH at each lime dose. The example fits
 
 **Data and models.** The original titration training data and trained models are confidential. The animations use public, measured soil spectra. The example fits new models using those spectra and simulated pH responses.
 
-![A moving cursor follows the same wavenumber through the raw scan and eight transformations of a measured soil spectrum](assets/atlas.gif)
+![Median absorbance and eight transformations across 100 measured soils, with a marker at the same wavenumber in every panel](assets/atlas.gif)
 
-*One measured soil, FS21_FS509 from the [ICRAF–ISRIC library](https://docs.soilspectroscopy.org/datasets/ICRAF_ISRIC.html). Each panel has its own vertical scale. Follow the white dot near 3,620 cm⁻¹ to see how a peak becomes a slope or a trough.*
+*MIR spectra of 100 surface soils from the [ICRAF–ISRIC library](https://docs.soilspectroscopy.org/datasets/ICRAF_ISRIC.html). I processed each scan separately. At each wavenumber, the line shows the median, the darker band spans the 25th–75th percentiles and the lighter band spans the 5th–95th percentiles. The circles track the same wavenumber across all nine panels. [Follow a single soil](GUIDE.md#one-soil-nine-views) to see how a peak becomes a slope or a trough.*
 
 The [guide](GUIDE.md) walks through interpolation, Savitzky–Golay smoothing and derivatives, standard normal variate (SNV), detrending (DT), multiplicative scatter correction (MSC) and continuum removal. It also shows [how the steps fit together](GUIDE.md#combining-steps).
 
@@ -45,9 +45,9 @@ The runnable example uses **100 measured MIR spectra and simulated titrations**.
 3. **Score predictions on unseen curves.** Predict the change from initial pH at each dose. Average squared errors within each soil, average those values over soils and take the square root. A long curve then has the same weight in the score as a short one.
 4. **Refit the lowest-error combination** on all 80 development soils. Evaluate it once on the 20 reserved soils.
 
-![Running RMSE across all 40 recipe and model combinations as each validation fold is added](assets/search.gif)
+![Four horizontal bar plots compare the cumulative validation RMSE for ten preprocessing choices with each model](assets/search.gif)
 
-*Teal marks the lowest error for each model so far. Gold marks the final choice. The 20 test soils never enter this table.*
+*Cumulative validation RMSE for simulated titrations, in pH units. Each frame adds 16 soils from one fold. The pink bar marks the lowest RMSE in each panel. The horizontal scales differ, so use the printed values to compare models. All 20 test soils remain outside this comparison.*
 
 In the example, **SG0 → SNV → DT with Cubist** scored 0.0747 pH units in cross-validation, compared with 0.0819 for raw absorbance with Cubist. The raw scan did better in folds 2 and 3. The selected combination scored 0.0807 on the held-out soils. These numbers describe the simulated task. The different ranking in the paper is a good reason to repeat the comparison for each new target.
 
