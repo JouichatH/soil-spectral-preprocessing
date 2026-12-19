@@ -4,7 +4,7 @@ When I was modelling soil titration curves, I wanted to know which details in a 
 
 [Reconstructing soil acidity neutralization curves using Machine learning and chemical or spectral soil signatures](https://doi.org/10.1016/j.geoderma.2025.117645) · Geoderma
 
-[Animated guide](GUIDE.md) · [Compare combinations](search.py) · [Measured spectra](samples/README.md) · [Titration model](https://github.com/JouichatH/soil-titration)
+[Study design](METHODS.md) · [Animated guide](GUIDE.md) · [Compare combinations](search.py) · [Measured spectra](samples/README.md) · [Titration model](https://github.com/JouichatH/soil-titration)
 
 ## How I compared preprocessing methods
 
@@ -62,6 +62,8 @@ python search.py
 ```
 
 Open `out/development.csv` for the full ranking and individual fold scores. The selected model’s predictions are in `out/held_out.csv`. To rebuild the animations, install `requirements-figures.txt` and run `python illustrate.py` after the search.
+
+For a separate comparison with and without initial pH, run `python study.py`. It uses all nine paper transformations, a development search, a holdout and a secondary tenfold assessment. An optional [Bayesian search](METHODS.md) tunes PLS components and Cubist settings separately for each treatment.
 
 ## Use your own measurements
 
